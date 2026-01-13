@@ -1,3 +1,5 @@
+import static java.lang.Long.min;
+
 void main() {
     var testData = List.of(
             parse("[.##.] (3) (1,3) (2) (2,3) (0,2) (0,1) {3,5,4,7}"),
@@ -5,7 +7,7 @@ void main() {
             parse("[.###.#] (0,1,2,3,4) (0,3,4) (0,1,2,4,5) (1,2) {10,11,11,5,10,5}")
     );
     System.out.println(testData.stream().mapToInt(this::fewestButtonPressingToTurnOn).sum());
-    System.out.println(testData.stream().mapToInt(this::fewestButtonPressingToSetJoltage).sum());
+    System.out.println(testData.stream().mapToLong(this::fewestButtonPressingToSetJoltageV2).sum());
 
 
     var sc = new Scanner(System.in);
@@ -15,49 +17,98 @@ void main() {
         machines.add(parse(str));
     }
     System.out.println(machines.stream().mapToInt(this::fewestButtonPressingToTurnOn).sum());
-    System.out.println(machines.stream().mapToInt(this::fewestButtonPressingToSetJoltage).sum());
+    System.out.println(machines.stream().mapToLong(this::fewestButtonPressingToSetJoltageV2).sum());
 
 }
 
-
-private int fewestButtonPressingToSetJoltageV2(Machine machine) {
-    return 0;
+private long fewestButtonPressingToSetJoltageV2(Machine machine) {
+    return countFewestButtonsToPress(machine.buttons(), machine.joltageRequirements(), new HashMap<>(), new HashMap<>());
 }
 
+private long countFewestButtonsToPress(List<int[]> buttons,
+                                       Joltage requirement,
+                                       HashMap<IndicatorLights, List<Set<Integer>>> switchLightsCache,
+                                       HashMap<Joltage, Long> resultCache) {
+    if (resultCache.containsKey(requirement)) {
+        return resultCache.get(requirement);
+    }
+    var zero = true;
 
-private int fewestButtonPressingToSetJoltage(Machine machine) {
-    Joltage currentState = new Joltage(new int[machine.joltageRequirements.get().length]);
-    var visited = new HashSet<Joltage>();
-    visited.add(currentState);
-
-    var queue = new HashSet<Joltage>();
-    var nextQueue = new HashSet<Joltage>();
-    int steps = 0;
-    queue.add(currentState);
-    while (true) {
-        steps++;
-        for (var state : queue) {
-            for (var buttonPress : machine.buttons) {
-                var newState = state.increment(buttonPress);
-                if (newState.equals(machine.joltageRequirements)) {
-                    System.out.println(steps);
-                    return steps;
+    boolean[] some = new boolean[requirement.get().length];
+    for (int i = 0; i < some.length; i++) {
+        some[i] = requirement.get()[i] % 2 != 1;
+        if (requirement.get()[i] != 0) {
+            zero = false;
+        }
+    }
+    if (zero) {
+        resultCache.put(requirement, 0L);
+        return 0;
+    }
+    List<Set<Integer>> variants;
+    var il = new IndicatorLights(some);
+    if (switchLightsCache.containsKey(il)) {
+        variants = switchLightsCache.get(il);
+    } else {
+        variants = getVariants(buttons, il);
+        switchLightsCache.put(il, variants);
+    }
+    long answer = 10_000_000 / 2;
+    for (var variant : variants) {
+        var newR = Arrays.copyOf(requirement.get(), requirement.get().length);
+        boolean findNegative = false;
+        for (int i : variant) {
+            for (int j : buttons.get(i)) {
+                newR[j]--;
+                if (newR[j] < 0) {
+                    findNegative = true;
                 }
-                if (visited.contains(newState)) {
-                    continue;
-                }
-                if (newState.overjolt(machine.joltageRequirements)) {
-                    visited.add(newState);
-                    continue;
-                }
-                nextQueue.add(newState);
             }
         }
-        var tmp = queue;
-        queue = nextQueue;
-        nextQueue = tmp;
-        nextQueue.clear();
+        for (int i = 0; i < newR.length; i++) {
+            if (newR[i] % 2 == 1) {
+                throw new RuntimeException("OOOOPS " + newR[i]);
+            }
+            newR[i] = newR[i] / 2;
+        }
+        var newRequirement = new Joltage(newR);
+        if (findNegative) continue;
+        answer = min(answer, variant.size() + 2L * countFewestButtonsToPress(buttons, newRequirement, switchLightsCache, resultCache));
     }
+    resultCache.put(requirement, answer);
+    return answer;
+}
+
+private List<Set<Integer>> getVariants(List<int[]> buttons, IndicatorLights il) {
+    int limit = Math.powExact(2, buttons.size());
+    var result = new ArrayList<Set<Integer>>();
+    for (int i = 0; i < limit; i++) {
+        var c = i;
+        var s = new HashSet<Integer>();
+        for (int j = 0; j < buttons.size() && c > 0; j++) {
+            if ((c & 1) == 1) {
+                s.add(j);
+            }
+            c = c >> 1;
+        }
+        var copyB = il.getDataCopy();
+        for (var j : s) {
+            for (var k : buttons.get(j)) {
+                copyB[k] = !copyB[k];
+            }
+        }
+        boolean success = true;
+        for (boolean v : copyB) {
+            if (!v) {
+                success = false;
+                break;
+            }
+        }
+        if (success) {
+            result.add(s);
+        }
+    }
+    return result;
 }
 
 private Machine parse(String str) {
@@ -114,13 +165,26 @@ private int fewestButtonPressingToTurnOn(Machine machine) {
 private record Machine(boolean[] requiredState, List<int[]> buttons, Joltage joltageRequirements) {
 }
 
-private static class Joltage {
-    private final int[] jolt;
+private record IndicatorLights(boolean[] indicators) {
 
-
-    private Joltage(int[] jolt) {
-        this.jolt = jolt;
+    public boolean[] getDataCopy() {
+        return Arrays.copyOf(indicators, indicators.length);
     }
+
+    @Override
+    public boolean equals(Object o) {
+        if (o == null || getClass() != o.getClass()) return false;
+        IndicatorLights that = (IndicatorLights) o;
+        return Objects.deepEquals(indicators, that.indicators);
+    }
+
+    @Override
+    public int hashCode() {
+        return Arrays.hashCode(indicators);
+    }
+}
+
+private record Joltage(int[] jolt) {
 
     private int[] get() {
         return jolt;
@@ -138,21 +202,4 @@ private static class Joltage {
         return Arrays.hashCode(jolt);
     }
 
-    Joltage increment(int[] toAdd){
-        var newJolt = jolt.clone();
-        for (var i : toAdd) {
-            newJolt[i]++;
-        }
-        return new Joltage(newJolt);
-    }
-
-    boolean overjolt(Joltage another) {
-        var x = get();
-        for (int i = 0; i < jolt.length; i++) {
-            if (x[i] < jolt[i]) {
-                return true;
-            }
-        }
-        return false;
-    }
 }
